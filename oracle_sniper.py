@@ -155,6 +155,7 @@ RETRY_INTERVAL = int(env("RETRY_INTERVAL_SECONDS", "120"))
 SHAPE_GAP_SECONDS = int(env("SHAPE_GAP_SECONDS", "15"))
 RATE_LIMIT_WAIT = int(env("RATE_LIMIT_WAIT_SECONDS", "65"))
 RUN_MINUTES = float(env("RUN_MINUTES", "1"))
+NOTIFY_EACH_RUN = env("NOTIFY_EACH_RUN", "true").lower() in ("1", "true", "yes")
 
 TG_BOT_TOKEN = env("TG_BOT_TOKEN")
 TG_CHAT_ID = env("TG_CHAT_ID")
@@ -445,6 +446,7 @@ def run():
     run_start_epoch = int(time.time())
     deadline = run_start_epoch + RUN_MINUTES * 60
     run_attempts = 0
+    run_results = []
 
     poll_telegram_once(state, run_attempts, run_start_epoch, sizes, timeout=0)
 
@@ -488,6 +490,7 @@ def run():
                         state["last_result"] = "out of capacity"
                         save_state(state)
                         log(f"#{run_attempts} {size}: out of capacity")
+                        run_results.append(f"- {size}: out of capacity")
                         if idx < len(SHAPE_CONFIGS) - 1:
                             sleep_with_telegram(SHAPE_GAP_SECONDS, state, run_attempts, run_start_epoch, sizes)
                         break
@@ -495,6 +498,7 @@ def run():
                         state["rate_limits"] = int(state.get("rate_limits", 0)) + 1
                         state["last_result"] = "429 TooManyRequests"
                         save_state(state)
+                        run_results.append(f"- {size}: 429 rate limited")
                         if idx < len(SHAPE_CONFIGS) - 1:
                             log(f"#{run_attempts} {size}: rate limited (429) - waiting {RATE_LIMIT_WAIT}s before trying next size")
                             sleep_with_telegram(RATE_LIMIT_WAIT, state, run_attempts, run_start_epoch, sizes)
@@ -511,6 +515,7 @@ def run():
                         state["last_result"] = "limit exceeded"
                         save_state(state)
                         log(f"#{run_attempts} {size}: service limit exceeded")
+                        run_results.append(f"- {size}: limit exceeded")
                         limit_hits += 1
                         if limit_hits == len(SHAPE_CONFIGS):
                             send_telegram(
@@ -560,6 +565,18 @@ def run():
         if time.time() + wait > deadline:
             log(f"No capacity this run ({run_attempts} cycle(s)). Next scheduled run will retry.")
             save_state(state)
+            poll_telegram_once(state, run_attempts, run_start_epoch, sizes, timeout=0)
+            if NOTIFY_EACH_RUN:
+                elapsed_total = int(time.time()) - int(state.get("started_epoch", run_start_epoch))
+                summary = "\n".join(run_results[-10:]) or "- No attempts recorded"
+                send_telegram(
+                    f"OCI A1 Sniper — Run finished (no VM yet)\n"
+                    f"Region: {OCI_CONFIG['region']}\n"
+                    f"This run:\n{summary}\n\n"
+                    f"Total tries: {state['total_attempts']} "
+                    f"({state['capacity_errors']} no-capacity | {state['rate_limits']} rate-limits)\n"
+                    f"Uptime: {format_duration(elapsed_total)}"
+                )
             return
         sleep_with_telegram(wait, state, run_attempts, run_start_epoch, sizes)
 

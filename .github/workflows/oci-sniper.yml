@@ -71,6 +71,7 @@ jobs:
           RETRY_INTERVAL_SECONDS: ${{ vars.RETRY_INTERVAL_SECONDS }}
           SHAPE_GAP_SECONDS: ${{ vars.SHAPE_GAP_SECONDS }}
           RATE_LIMIT_WAIT_SECONDS: ${{ vars.RATE_LIMIT_WAIT_SECONDS }}
+          NOTIFY_EACH_RUN: ${{ vars.NOTIFY_EACH_RUN }}
         run: python oracle_sniper.py
 
       - name: Disable this workflow (instance obtained)
