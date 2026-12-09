@@ -151,10 +151,10 @@ DISPLAY_NAME = env("DISPLAY_NAME", "arm-vm-a1")
 OS_NAME = env("OS_NAME", "Canonical Ubuntu")
 OS_VERSION = env("OS_VERSION", "24.04")
 
-RETRY_INTERVAL = int(env("RETRY_INTERVAL_SECONDS", "120"))
+RETRY_INTERVAL = int(env("RETRY_INTERVAL_SECONDS", "60"))
 SHAPE_GAP_SECONDS = int(env("SHAPE_GAP_SECONDS", "15"))
 RATE_LIMIT_WAIT = int(env("RATE_LIMIT_WAIT_SECONDS", "65"))
-RUN_MINUTES = float(env("RUN_MINUTES", "1"))
+RUN_MINUTES = float(env("RUN_MINUTES", "25"))
 NOTIFY_EACH_RUN = env("NOTIFY_EACH_RUN", "true").lower() in ("1", "true", "yes")
 
 TG_BOT_TOKEN = env("TG_BOT_TOKEN")
