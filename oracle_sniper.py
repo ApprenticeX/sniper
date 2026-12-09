@@ -153,6 +153,7 @@ OS_VERSION = env("OS_VERSION", "24.04")
 
 RETRY_INTERVAL = int(env("RETRY_INTERVAL_SECONDS", "120"))
 SHAPE_GAP_SECONDS = int(env("SHAPE_GAP_SECONDS", "15"))
+RATE_LIMIT_WAIT = int(env("RATE_LIMIT_WAIT_SECONDS", "65"))
 RUN_MINUTES = float(env("RUN_MINUTES", "1"))
 
 TG_BOT_TOKEN = env("TG_BOT_TOKEN")
@@ -452,12 +453,9 @@ def run():
         wait = RETRY_INTERVAL
         limit_hits = 0
 
+        rate_limited_break = False
         for idx, (ocpus, mem) in enumerate(SHAPE_CONFIGS):
             size = f"{ocpus:g} OCPU/{mem:g} GB" if IS_FLEX else "fixed size"
-            state["total_attempts"] = int(state.get("total_attempts", 0)) + 1
-            state["last_shape"] = size
-            state["last_attempt_utc"] = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime())
-
             details = oci.core.models.LaunchInstanceDetails(
                 compartment_id=COMPARTMENT,
                 availability_domain=ad,
@@ -474,38 +472,60 @@ def run():
                 ),
                 metadata={"ssh_authorized_keys": SSH_PUBLIC_KEY},
             )
-            try:
-                inst = compute.launch_instance(details, retry_strategy=NO_RETRY).data
-            except oci.exceptions.ServiceError as err:
-                if is_capacity_error(err):
-                    state["capacity_errors"] = int(state.get("capacity_errors", 0)) + 1
-                    state["last_result"] = "out of capacity"
-                    save_state(state)
-                    log(f"#{run_attempts} {size}: out of capacity")
-                    if idx < len(SHAPE_CONFIGS) - 1:
-                        sleep_with_telegram(SHAPE_GAP_SECONDS, state, run_attempts, run_start_epoch, sizes)
-                    continue
-                if err.status == 429:
-                    state["rate_limits"] = int(state.get("rate_limits", 0)) + 1
-                    state["last_result"] = "429 TooManyRequests"
-                    save_state(state)
-                    log(f"#{run_attempts} rate limited (429) - backing off")
-                    wait = RETRY_INTERVAL * 3
+
+            inst = None
+            max_tries = 2 if idx == len(SHAPE_CONFIGS) - 1 else 1
+            for try_num in range(max_tries):
+                state["total_attempts"] = int(state.get("total_attempts", 0)) + 1
+                state["last_shape"] = size
+                state["last_attempt_utc"] = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime())
+                try:
+                    inst = compute.launch_instance(details, retry_strategy=NO_RETRY).data
                     break
-                if err.code == "LimitExceeded" or "limit" in (err.message or "").lower():
-                    state["last_result"] = "limit exceeded"
-                    save_state(state)
-                    log(f"#{run_attempts} {size}: service limit exceeded")
-                    limit_hits += 1
-                    if limit_hits == len(SHAPE_CONFIGS):
-                        send_telegram(
-                            f"OCI sniper stopped: service limit exceeded for all shapes ({sizes}).\n"
-                            f"{err.message}"
-                        )
-                        set_github_output("done", "true")
-                        return
-                    continue
-                raise
+                except oci.exceptions.ServiceError as err:
+                    if is_capacity_error(err):
+                        state["capacity_errors"] = int(state.get("capacity_errors", 0)) + 1
+                        state["last_result"] = "out of capacity"
+                        save_state(state)
+                        log(f"#{run_attempts} {size}: out of capacity")
+                        if idx < len(SHAPE_CONFIGS) - 1:
+                            sleep_with_telegram(SHAPE_GAP_SECONDS, state, run_attempts, run_start_epoch, sizes)
+                        break
+                    if err.status == 429:
+                        state["rate_limits"] = int(state.get("rate_limits", 0)) + 1
+                        state["last_result"] = "429 TooManyRequests"
+                        save_state(state)
+                        if idx < len(SHAPE_CONFIGS) - 1:
+                            log(f"#{run_attempts} {size}: rate limited (429) - waiting {RATE_LIMIT_WAIT}s before trying next size")
+                            sleep_with_telegram(RATE_LIMIT_WAIT, state, run_attempts, run_start_epoch, sizes)
+                            break
+                        if try_num == 0:
+                            log(f"#{run_attempts} {size}: rate limited (429) - waiting {RATE_LIMIT_WAIT}s and retrying")
+                            sleep_with_telegram(RATE_LIMIT_WAIT, state, run_attempts, run_start_epoch, sizes)
+                            continue
+                        log(f"#{run_attempts} {size}: rate limited (429) again - backing off")
+                        wait = RETRY_INTERVAL * 3
+                        rate_limited_break = True
+                        break
+                    if err.code == "LimitExceeded" or "limit" in (err.message or "").lower():
+                        state["last_result"] = "limit exceeded"
+                        save_state(state)
+                        log(f"#{run_attempts} {size}: service limit exceeded")
+                        limit_hits += 1
+                        if limit_hits == len(SHAPE_CONFIGS):
+                            send_telegram(
+                                f"OCI sniper stopped: service limit exceeded for all shapes ({sizes}).\n"
+                                f"{err.message}"
+                            )
+                            set_github_output("done", "true")
+                            return
+                        break
+                    raise
+
+            if rate_limited_break:
+                break
+            if inst is None:
+                continue
 
             mask(inst.id)
             log(f"Launch accepted with {size}! Waiting for RUNNING...")
